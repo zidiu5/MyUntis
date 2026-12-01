@@ -11,14 +11,46 @@ import com.myuntis.app.data.repository.SessionManager
 import com.myuntis.app.data.repository.availableYearsResult
 import com.myuntis.app.domain.model.Absence
 import com.myuntis.app.domain.model.AbsenceStatistics
+import com.myuntis.app.domain.model.Lesson
 import com.myuntis.app.domain.model.SubjectWithGrades
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.temporal.TemporalAdjusters
 import javax.inject.Inject
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+// ── Absence rules (adjust to your school) ─────────────────────
+object AbsenceRules {
+    const val SCHOOL_WEEKS   = 33       // teaching weeks per school year
+    const val LESSON_MIN     = 50       // minutes per lesson
+    const val LIMIT_PERCENT  = 25f      // guide value: max. % of missed lessons
+
+    fun hoursOf(a: Absence): Int {
+        val minutes = Duration.between(a.startTime, a.endTime).toMinutes()
+        return maxOf(1, Math.round(minutes / LESSON_MIN.toFloat()))
+    }
+}
+
+/** Typical lessons per week, taken from the timetable (median of the loaded weeks). */
+fun estimateWeeklyHours(lessons: List<Lesson>): Int {
+    val perWeek = lessons
+        .filter { it.subject.shortName != "EVT" }
+        .groupBy { it.date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
+        .map { (_, l) ->
+            l.sumOf { x ->
+                val m = Duration.between(x.startTime, x.endTime).toMinutes()
+                maxOf(1, Math.round(m / AbsenceRules.LESSON_MIN.toFloat()))
+            }
+        }
+        .filter { it > 0 }
+        .sorted()
+    return if (perWeek.isEmpty()) 0 else perWeek[perWeek.size / 2]
+}
 
 // ── Simulation helpers ────────────────────────────────────────
 data class SimGrade(val label: String, val value: Float)
@@ -89,6 +121,9 @@ data class GradesUiState(
     val schoolYears: List<SchoolYearOption> = emptyList(),
     val selectedYearId: Int? = null,      // null = current school year
     val sim: Map<Int, List<SimGrade>> = emptyMap(),     // lessonId → test grades
+    val detailLessonId: Int? = null,
+    val expanded: Set<Int> = emptySet(),          // open panels (lessonIds)
+    val weeklyHours: Int = 0,                     // estimate from the timetable
 ) {
     val hasSim: Boolean get() = sim.values.any { it.isNotEmpty() }
     val simCount: Int get() = sim.values.sumOf { it.size }
@@ -145,6 +180,15 @@ class GradesViewModel @Inject constructor(
             _uiState.update { it.copy(schoolYears = years) }
         }
 
+        cache.get<List<Lesson>>(CacheKeys.TIMETABLE)?.let { l ->
+            _uiState.update { it.copy(weeklyHours = estimateWeeklyHours(l)) }
+        }
+        viewModelScope.launch {
+            cache.flow<List<Lesson>>(CacheKeys.TIMETABLE).collect { l ->
+                if (l != null) _uiState.update { it.copy(weeklyHours = estimateWeeklyHours(l)) }
+            }
+        }
+
         // Follow the cache: the preloader and refreshes update this screen by themselves
         viewModelScope.launch {
             _uiState.map { it.selectedYearId }.distinctUntilChanged()
@@ -180,7 +224,8 @@ class GradesViewModel @Inject constructor(
                 subjects = cached ?: emptyList(),
                 isLoadingGrades = cached == null,
                 gradesError = null,
-                sim = emptyMap() // clear simulations on year switch
+                sim = emptyMap(), // clear simulations on year switch
+                detailLessonId = null, expanded = emptySet(),
             )
         }
         loadGradesInternal(force = false)
@@ -241,6 +286,18 @@ class GradesViewModel @Inject constructor(
             it.copy(isLoadingAbsences = false, absences = list, absenceStats = stats, absencesError = null)
         }
     }
+
+    // ── Accordion + detail page ───────────────────────────────────
+    fun toggleExpanded(id: Int) = _uiState.update {
+        it.copy(expanded = if (id in it.expanded) it.expanded - id else it.expanded + id)
+    }
+
+    fun setAllExpanded(open: Boolean) = _uiState.update { s ->
+        s.copy(expanded = if (open) s.subjects.map { it.lessonId }.toSet() else emptySet())
+    }
+
+    fun openDetail(id: Int) = _uiState.update { it.copy(detailLessonId = id) }
+    fun closeDetail()       = _uiState.update { it.copy(detailLessonId = null) }
 
     // ── Simulation ────────────────────────────────────────────────
     /** false = the text is not a valid grade */

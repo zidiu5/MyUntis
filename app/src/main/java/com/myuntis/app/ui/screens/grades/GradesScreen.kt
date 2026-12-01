@@ -1,5 +1,7 @@
 package com.myuntis.app.ui.screens.grades
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -12,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -19,13 +22,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -72,6 +79,19 @@ private fun gradeBucketColors(): List<Color> = (4..10).map { gradeColor(it.toFlo
 @Composable
 fun GradesScreen(viewModel: GradesViewModel = hiltViewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    // The detail page of one subject replaces the whole screen
+    val detail = uiState.detailLessonId?.let { id -> uiState.subjects.firstOrNull { it.lessonId == id } }
+    if (detail != null) {
+        SubjectDetailScreen(
+            subject     = detail,
+            uiState     = uiState,
+            onBack      = viewModel::closeDetail,
+            onAddSim    = { viewModel.addSimGrade(detail.lessonId, it) },
+            onRemoveSim = { viewModel.removeSimGrade(detail.lessonId, it) }
+        )
+        return
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
 
@@ -262,223 +282,321 @@ private fun StatCard(label: String, value: String, color: Color, modifier: Modif
 // =============================================================
 // REGISTER TAB
 // =============================================================
+private fun fmt1(v: Float) = String.format(Locale.GERMAN, "%.1f", v)
+private fun fmt2(v: Float) = String.format(Locale.GERMAN, "%.2f", v)
+
 @Composable
 private fun RegisterTab(uiState: GradesUiState, viewModel: GradesViewModel) {
     if (uiState.subjects.isEmpty()) {
-        EmptyState("📋", "Keine Noten", "Für dieses Schuljahr wurden noch keine Noten eingetragen.")
+        EmptyState("📋", "Keine Noten",
+            "Für dieses Schuljahr wurden noch keine Noten eingetragen.")
         return
     }
+    val allOpen = uiState.subjects.all { it.lessonId in uiState.expanded }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
     ) {
-        items(uiState.subjects, key = { it.lessonId }) { subject ->
-            SubjectGradeCard(
-                subject     = subject,
-                average     = uiState.averageOf(subject),
-                sim         = uiState.sim[subject.lessonId].orEmpty(),
-                onAddSim    = { viewModel.addSimGrade(subject.lessonId, it) },
-                onRemoveSim = { viewModel.removeSimGrade(subject.lessonId, it) }
-            )
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { viewModel.setAllExpanded(!allOpen) }) {
+                    Text(if (allOpen) "Alle einklappen" else "Alle ausklappen")
+                }
+            }
+        }
+        item {
+            Card(
+                modifier  = Modifier.fillMaxWidth(),
+                shape     = RoundedCornerShape(14.dp),
+                colors    = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(2.dp)
+            ) {
+                Column {
+                    uiState.subjects.forEachIndexed { index, subject ->
+                        SubjectPanel(
+                            subject   = subject,
+                            average   = uiState.averageOf(subject),
+                            sim       = uiState.sim[subject.lessonId].orEmpty(),
+                            expanded  = subject.lessonId in uiState.expanded,
+                            onToggle  = { viewModel.toggleExpanded(subject.lessonId) },
+                            onDetails = { viewModel.openDetail(subject.lessonId) }
+                        )
+                        if (index < uiState.subjects.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            )
+                        }
+                    }
+                }
+            }
         }
         item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
-// =============================================================
-// SUBJECT GRADE CARD
-// =============================================================
 @Composable
-private fun SubjectGradeCard(
+private fun SubjectPanel(
     subject: SubjectWithGrades,
     average: Float,
     sim: List<SimGrade>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onDetails: () -> Unit
+) {
+    val arrow by animateFloatAsState(if (expanded) 180f else 0f, label = "arrow")
+    val dateFmt = DateTimeFormatter.ofPattern("dd.MM.yy")
+
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        // ── Header ───────────────────────────────────────────
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                subject.subjectShort,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                fmt1(average) + if (sim.isNotEmpty()) " ★" else "",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Black,
+                color = gradeColor(average)
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Outlined.KeyboardArrowDown, null,
+                Modifier.size(22.dp).rotate(arrow),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // ── Body ─────────────────────────────────────────────
+        if (expanded) {
+            if (subject.finalMarkName.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Zeugnisnote", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(subject.finalMarkName, style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+
+            subject.entries.forEach { e ->
+                PanelRow(
+                    left = e.date.format(dateFmt),
+                    text = e.description.ifBlank { e.examType.ifBlank { "Beurteilung" } },
+                    value = e.markName, color = gradeColor(e.markValue), italic = true
+                )
+            }
+            sim.forEach { g ->
+                PanelRow(left = "★", text = "Testnote", value = g.label,
+                    color = gradeColor(g.value), italic = false)
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                OutlinedButton(onClick = onDetails) { Text("Details") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelRow(left: String, text: String, value: String, color: Color, italic: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(left, Modifier.width(62.dp), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text, Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+            maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Black, color = color)
+    }
+}
+
+// =============================================================
+// DETAIL PAGE
+// =============================================================
+@Composable
+private fun SubjectDetailScreen(
+    subject: SubjectWithGrades,
+    uiState: GradesUiState,
+    onBack: () -> Unit,
     onAddSim: (String) -> Boolean,
     onRemoveSim: (Int) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val avg = average
-    val allGrades = subject.entries.map { it.markValue } + sim.map { it.value }
+    BackHandler(onBack = onBack)
 
+    val sim    = uiState.sim[subject.lessonId].orEmpty()
+    val real   = subject.entries.sortedBy { it.date }
+    val values = real.map { it.markValue } + sim.map { it.value }
+    val avg    = if (values.isEmpty()) 0f else values.average().toFloat()
+    val avgWithoutSim = if (real.isEmpty()) 0f else real.map { it.markValue }.average().toFloat()
+    val positive = values.count { it >= 6f }
+    val negative = values.size - positive
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück") }
+            Column {
+                Text(subject.subjectShort, style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
+                if (subject.teachers.isNotBlank()) {
+                    Text(subject.teachers, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // ── 1. Average ───────────────────────────────────
+            DetailCard("Durchschnittsnote") {
+                Text(fmt2(avg), style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Black, color = gradeColor(avg))
+                if (sim.isNotEmpty()) {
+                    Text(
+                        "inkl. ${sim.size} Testnote${if (sim.size == 1) "" else "n"} · ohne: ${fmt2(avgWithoutSim)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // ── 2. Ratio ─────────────────────────────────────
+            DetailCard("Notenverhältnis") {
+                Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                    Column {
+                        Text("$positive", style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Black, color = gradeColor(8f))
+                        Text("positiv (ab 6)", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Column {
+                        Text("$negative", style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Black, color = gradeColor(5f))
+                        Text("negativ (unter 6)", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            // ── 3. Mean calculator ───────────────────────────
+            DetailCard("Mittelwert-Rechner") {
+                Text(
+                    "Füge Testnoten hinzu und sieh, wie sich dein Schnitt ändert.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    real.forEach { e -> GradeChip(e.markName, e.markValue, sim = false, onRemove = null) }
+                    sim.forEachIndexed { i, g ->
+                        GradeChip(g.label, g.value, sim = true, onRemove = { onRemoveSim(i) })
+                    }
+                }
+                GradeInputRow(onAdd = onAddSim)
+            }
+
+            // ── 4. Rescue calculator ─────────────────────────
+            DetailCard("Rettungsrechner") {
+                Text(
+                    "Welche Note brauchst du für deinen Wunsch-Ø?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                RescueCalculator(current = values)
+            }
+
+            // ── 5. Trend ─────────────────────────────────────
+            DetailCard("Trend") {
+                if (values.size < 2) {
+                    Text("Für einen Verlauf braucht es mindestens zwei Noten.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    TrendChart(values = values, simFrom = real.size)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun DetailCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier  = Modifier.fillMaxWidth(),
-        shape     = RoundedCornerShape(14.dp),
+        shape     = RoundedCornerShape(16.dp),
         colors    = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(2.dp)
     ) {
-        Column {
-            // ── Header (tap = expand) ────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(gradeColor(avg).copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        subject.subjectShort.take(4),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = gradeColor(avg),
-                        fontSize = 9.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                Spacer(Modifier.width(10.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        subject.subjectShort,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "${subject.entries.size} Beurteilung${if (subject.entries.size != 1) "en" else ""}  ·  ${subject.teachers}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(gradeColor(avg).copy(alpha = 0.12f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        "Ø %.1f".format(avg) + if (sim.isNotEmpty()) " ★" else "",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Black,
-                        color = gradeColor(avg)
-                    )
-                }
-
-                Spacer(Modifier.width(6.dp))
-                Icon(
-                    if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            // ── Expanded ─────────────────────────────────────
-            if (expanded) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
-
-                if (subject.finalMarkName.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Zeugnisnote", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary)
-                        Text(subject.finalMarkName, style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-
-                subject.entries.forEachIndexed { i, entry ->
-                    GradeEntryRow(entry)
-                    if (i < subject.entries.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 56.dp, end = 14.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                            thickness = 0.5.dp
-                        )
-                    }
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
-                SimSection(sim = sim, onAdd = onAddSim, onRemove = onRemoveSim)
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
-                GoalCalculator(current = allGrades)
-
-                Spacer(Modifier.height(8.dp))
-            }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            content()
         }
     }
 }
 
 @Composable
-private fun GradeEntryRow(entry: GradeEntry) {
-    val color = gradeColor(entry.markValue)
-    val fmt   = DateTimeFormatter.ofPattern("dd.MM.yy")
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+private fun GradeChip(label: String, value: Float, sim: Boolean, onRemove: (() -> Unit)?) {
+    val color = gradeColor(value)
+    val surface = MaterialTheme.colorScheme.surface
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = color.copy(alpha = 0.12f).compositeOver(surface),
+        border = BorderStroke(
+            1.dp, if (sim) MaterialTheme.colorScheme.primary else color.copy(alpha = 0.5f)
+        )
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(color.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                entry.markName,
-                style      = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Black,
-                color      = color,
-                fontSize   = if (entry.markName.length <= 2) 14.sp else 10.sp
-            )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                entry.description.ifBlank { entry.examType.ifBlank { "Beurteilung" } },
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2
-            )
-            if (entry.examType.isNotBlank() && entry.description.isNotBlank()) {
-                Text(entry.examType,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (sim) Text("★", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Black, color = color)
+            if (onRemove != null) {
+                Icon(
+                    Icons.Outlined.Close, "Entfernen",
+                    Modifier.size(16.dp).clickable(onClick = onRemove),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
-
-        Text(entry.date.format(fmt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-// =============================================================
-// TEST GRADES & GOAL CALCULATOR
-// =============================================================
 @Composable
-private fun SimSection(
-    sim: List<SimGrade>,
-    onAdd: (String) -> Boolean,
-    onRemove: (Int) -> Unit
-) {
+private fun GradeInputRow(onAdd: (String) -> Boolean) {
     var text by remember { mutableStateOf("") }
     var invalid by remember { mutableStateOf(false) }
 
@@ -487,27 +605,7 @@ private fun SimSection(
         if (onAdd(text)) { text = ""; invalid = false } else invalid = true
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Outlined.Star, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-            Text("Testnoten", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        }
-
-        sim.forEachIndexed { index, g ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("★ Testnote", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(g.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Black,
-                    color = gradeColor(g.value))
-                IconButton(onClick = { onRemove(index) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Close, "Entfernen", Modifier.size(16.dp))
-                }
-            }
-        }
-
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = text,
@@ -519,35 +617,26 @@ private fun SimSection(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() })
             )
-            Button(onClick = { submit() }) { Icon(Icons.Outlined.Add, "Hinzufügen") }
+            Button(onClick = { submit() }) { Text("Hinzufügen") }
         }
         if (invalid) {
             Text(
                 "Ungültige Note. Erlaubt: 1 bis 10, zum Beispiel 8, 8+, 8- oder 7/8.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error
             )
         }
     }
 }
 
 @Composable
-private fun GoalCalculator(current: List<Float>) {
+private fun RescueCalculator(current: List<Float>) {
     var targetText by remember { mutableStateOf("") }
     var countText by remember { mutableStateOf("1") }
 
     val target = parseGrade(targetText)
     val count = countText.toIntOrNull()?.takeIf { it in 1..20 }
 
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Outlined.Flag, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-            Text("Ziel-Rechner", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        }
-
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = targetText,
@@ -568,7 +657,7 @@ private fun GoalCalculator(current: List<Float>) {
         }
 
         Text(
-            "Aktuell: Ø %.2f mit %d Noten".format(current.average(), current.size),
+            "Aktuell: Ø ${if (current.isEmpty()) "–" else fmt2(current.average().toFloat())} mit ${current.size} Noten",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -588,6 +677,79 @@ private fun GoalCalculator(current: List<Float>) {
     }
 }
 
+@Composable
+private fun TrendChart(values: List<Float>, simFrom: Int) {
+    val lineColor = MaterialTheme.colorScheme.primary
+    val avgColor  = Color(0xFFE44D25)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val dotFill   = MaterialTheme.colorScheme.surface
+    val running   = values.indices.map { i -> values.take(i + 1).average().toFloat() }
+
+    Row(Modifier.fillMaxWidth().height(180.dp)) {
+        Column(
+            Modifier.fillMaxHeight().padding(end = 6.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            (10 downTo 4).forEach {
+                Text("$it", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        androidx.compose.foundation.Canvas(Modifier.weight(1f).fillMaxHeight()) {
+            val padY = 8.dp.toPx()
+            val padX = 10.dp.toPx()
+            val top = padY
+            val bottom = size.height - padY
+            fun y(v: Float) = bottom - (v.coerceIn(4f, 10f) - 4f) / 6f * (bottom - top)
+            fun x(i: Int) = padX + i * (size.width - 2 * padX) / (values.size - 1)
+
+            for (g in 4..10) {
+                drawLine(gridColor, Offset(0f, y(g.toFloat())), Offset(size.width, y(g.toFloat())), 1.dp.toPx())
+            }
+
+            val gradePath = Path()
+            val avgPath = Path()
+            values.forEachIndexed { i, v ->
+                if (i == 0) { gradePath.moveTo(x(i), y(v)); avgPath.moveTo(x(i), y(running[i])) }
+                else { gradePath.lineTo(x(i), y(v)); avgPath.lineTo(x(i), y(running[i])) }
+            }
+            drawPath(gradePath, lineColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(
+                avgPath, avgColor,
+                style = Stroke(2.dp.toPx(), cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)))
+            )
+
+            values.forEachIndexed { i, v ->
+                val center = Offset(x(i), y(v))
+                if (i >= simFrom) {                       // test grade = hollow dot
+                    drawCircle(dotFill, 5.dp.toPx(), center)
+                    drawCircle(lineColor, 5.dp.toPx(), center, style = Stroke(2.dp.toPx()))
+                } else {
+                    drawCircle(lineColor, 5.dp.toPx(), center)
+                }
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(lineColor))
+            Text("Note", style = MaterialTheme.typography.labelSmall)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(avgColor))
+            Text("Ø bis dahin", style = MaterialTheme.typography.labelSmall)
+        }
+        if (values.size > simFrom) {
+            Text("○ = Testnote", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// =============================================================
+// GOAL TEXT (kept)
+// =============================================================
 @Composable
 private fun GoalText(goal: GoalResult, count: Int) {
     val noteWord = if (count == 1) "Note" else "Noten"
@@ -765,6 +927,7 @@ private fun AbsencesContent(uiState: GradesUiState) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item { AbsenceStatsCard(uiState.absenceStats) }
+            item { AbsencePercentCard(uiState.absences, uiState.weeklyHours) }
             items(uiState.absences, key = { it.id }) { AbsenceCard(it) }
             item { Spacer(Modifier.height(24.dp)) }
         }
@@ -799,6 +962,59 @@ private fun AbsenceStatsCard(stats: AbsenceStatistics) {
                     strokeCap = StrokeCap.Round
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AbsencePercentCard(absences: List<Absence>, weeklyHours: Int) {
+    if (weeklyHours <= 0) return
+
+    val missed = absences.sumOf { AbsenceRules.hoursOf(it) }
+    val total  = weeklyHours * AbsenceRules.SCHOOL_WEEKS
+    val pct    = missed * 100f / total
+    val limit  = AbsenceRules.LIMIT_PERCENT
+    val color  = when {
+        pct >= limit        -> MaterialTheme.colorScheme.error
+        pct >= limit * 0.6f -> gradeColor(6f)
+        else                -> Color(0xFF2E7D32)
+    }
+
+    Card(
+        modifier  = Modifier.fillMaxWidth(),
+        shape     = RoundedCornerShape(14.dp),
+        colors    = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(2.dp)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Fehlzeit in %", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                String.format(Locale.GERMAN, "%.1f %%", pct),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Black, color = color
+            )
+            Text(
+                "$missed von ca. $total Unterrichtsstunden",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            LinearProgressIndicator(
+                progress = { (pct / limit).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                color = color,
+                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
+                strokeCap = StrokeCap.Round
+            )
+            Text(
+                "Richtwert: ${limit.toInt()} % Fehlzeit (Balken = Anteil an dieser Grenze)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                "Schätzung: ca. $weeklyHours Wochenstunden × ${AbsenceRules.SCHOOL_WEEKS} Unterrichtswochen",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

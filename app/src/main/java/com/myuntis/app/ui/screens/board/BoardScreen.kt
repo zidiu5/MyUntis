@@ -319,6 +319,20 @@ private val TYPES = listOf(
 
 private const val DONE = "DONE"
 
+// ── Which posts can be ticked off, and when they count as finished ────
+private fun isTickable(p: BoardPost) = p.type == "HOMEWORK" || p.type == "EXAM"
+
+private fun dueDateOf(p: BoardPost): LocalDate? =
+    p.dueDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+/** The date has passed (the day after the due date). */
+private fun isOver(p: BoardPost, today: LocalDate): Boolean =
+    isTickable(p) && dueDateOf(p)?.isBefore(today) == true
+
+/** Ticked off by me OR over → belongs under "Erledigte". */
+private fun isDone(p: BoardPost, doneIds: Set<String>, today: LocalDate): Boolean =
+    isTickable(p) && (p.id in doneIds || isOver(p, today))
+
 private val PICK_TYPES = arrayOf(
     "image/*",
     "application/pdf",
@@ -545,8 +559,8 @@ private fun BoardContent(
     val shown = remember(ui.posts, ui.filter, ui.doneIds, today) {
         visiblePosts(ui.posts, ui.filter, ui.doneIds, today)
     }
-    val doneCount = remember(ui.posts, ui.doneIds) {
-        ui.posts.count { !it.deleted && it.type == "HOMEWORK" && it.id in ui.doneIds }
+    val doneCount = remember(ui.posts, ui.doneIds, today) {
+        ui.posts.count { !it.deleted && isDone(it, ui.doneIds, today) }
     }
 
     LazyColumn(
@@ -574,10 +588,10 @@ private fun BoardContent(
             item {
                 when {
                     ui.filter == DONE -> InfoState("✅", "Noch nichts erledigt",
-                        "Abgehakte Hausaufgaben erscheinen hier. Das siehst nur du.")
-                    doneCount > 0 && (ui.filter == null || ui.filter == "HOMEWORK") ->
+                        "Abgehakte und vergangene Einträge erscheinen hier.")
+                    doneCount > 0 && ui.filter != DONE ->
                         InfoState("🎉", "Alles erledigt",
-                            "Deine abgehakten Hausaufgaben findest du unter „Erledigte“.")
+                            "Abgehakte und vergangene Einträge findest du unter „Erledigte“.")
                     else -> InfoState("📌", "Noch nichts da",
                         "Trag die erste Hausaufgabe oder Info für deine Klasse ein.")
                 }
@@ -620,19 +634,20 @@ private fun BoardContent(
     }
 }
 
-/** Done homework only shows up under "Erledigte"; upcoming deadlines come first elsewhere. */
+/** Finished posts only show under "Erledigte"; elsewhere upcoming deadlines come first. */
 private fun visiblePosts(
     posts: List<BoardPost>, filter: String?, doneIds: Set<String>, today: LocalDate
 ): List<BoardPost> {
-    fun due(p: BoardPost): LocalDate? = p.dueDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-    fun isDone(p: BoardPost) = p.type == "HOMEWORK" && p.id in doneIds
     val base = posts.filter { !it.deleted }
 
     if (filter == DONE) {
-        return base.filter { isDone(it) }.sortedByDescending { due(it) ?: LocalDate.MIN }
+        return base.filter { isDone(it, doneIds, today) }
+            .sortedByDescending { dueDateOf(it) ?: LocalDate.MIN }
     }
-    val filtered = base.filter { !isDone(it) && (filter == null || it.type == filter) }
-    val upcoming = filtered.filter { due(it)?.let { d -> !d.isBefore(today) } == true }.sortedBy { due(it) }
+
+    val filtered = base.filter { !isDone(it, doneIds, today) && (filter == null || it.type == filter) }
+    val upcoming = filtered.filter { dueDateOf(it)?.let { d -> !d.isBefore(today) } == true }
+        .sortedBy { dueDateOf(it) }
     val ids = upcoming.map { it.id }.toSet()
     val rest = filtered.filter { it.id !in ids }.sortedByDescending { it.createdAt }
     return upcoming + rest
@@ -685,8 +700,9 @@ private fun PostCard(
 
     val (typeLabel, typeColor) = typeStyle(post.type)
     val due = post.dueDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-    val isHomework = post.type == "HOMEWORK"
-    val dim = if (isHomework && done) 0.55f else 1f
+    val tickable = post.type == "HOMEWORK" || post.type == "EXAM"      // can be ticked off
+    val over = tickable && due != null && due.isBefore(today)          // date has passed
+    val dim = if (tickable && (done || over)) 0.55f else 1f
     val votes = post.deleteVotes
 
     Card(
@@ -748,7 +764,7 @@ private fun PostCard(
                 post.title.orEmpty(),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                textDecoration = if (isHomework && done) TextDecoration.LineThrough else TextDecoration.None,
+                textDecoration = if (tickable && done) TextDecoration.LineThrough else TextDecoration.None,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = dim)
             )
 
@@ -756,8 +772,8 @@ private fun PostCard(
             if (due != null) {
                 val days = ChronoUnit.DAYS.between(today, due)
                 val (label, color) = when {
-                    days < 0L  -> "überfällig seit ${due.format(DateTimeFormatter.ofPattern("dd.MM.", Locale.GERMAN))}" to
-                            (if (isHomework && done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                    days < 0L  -> "vorbei seit ${due.format(DateTimeFormatter.ofPattern("dd.MM.", Locale.GERMAN))}" to
+                            MaterialTheme.colorScheme.onSurfaceVariant
                     days == 0L -> "Heute fällig" to MaterialTheme.colorScheme.error
                     days == 1L -> "Morgen fällig" to Color(0xFFE65100)
                     else       -> "Fällig ${due.format(DateTimeFormatter.ofPattern("EEE, dd.MM.", Locale.GERMAN))}" to
@@ -855,9 +871,14 @@ private fun PostCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (isHomework) {
-                    Text("Erledigt", style = MaterialTheme.typography.labelMedium)
-                    Checkbox(checked = done, onCheckedChange = onToggleDone)
+                if (tickable) {
+                    if (over) {
+                        Text("Vorbei", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Text("Erledigt", style = MaterialTheme.typography.labelMedium)
+                        Checkbox(checked = done, onCheckedChange = onToggleDone)
+                    }
                 }
             }
         }

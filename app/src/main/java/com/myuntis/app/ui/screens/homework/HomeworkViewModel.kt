@@ -21,41 +21,41 @@ enum class HomeworkFilter(val label: String) {
     TODAY("Heute"),
     TOMORROW("Morgen"),
     WEEK("Woche"),
-    ALL("Alle")
+    ALL("Alle"),
+    DONE("Erledigt")
 }
 
 data class HomeworkUiState(
     val isLoading: Boolean = true,
+    val errorMessage: String? = null,
     val allHomework: List<Homework> = emptyList(),
-    val activeFilter: HomeworkFilter = HomeworkFilter.ALL,
-    val errorMessage: String? = null
+    val activeFilter: HomeworkFilter = HomeworkFilter.TODAY
 ) {
-    // Filtered + sorted homework list shown in the UI
+    /** Done = ticked off OR the due date is over (from the day after). */
+    private fun isDone(hw: Homework): Boolean =
+        hw.isCompleted || hw.dueDate.isBefore(LocalDate.now())
+
     val filteredHomework: List<Homework>
         get() {
-            val today    = LocalDate.now()
-            val endOfWeek = today.plusDays(7)
-            return allHomework
-                .filter { hw ->
-                    when (activeFilter) {
+            val today = LocalDate.now()
+            val inAWeek = today.plusDays(7)
+            return if (activeFilter == HomeworkFilter.DONE) {
+                allHomework.filter { isDone(it) }.sortedByDescending { it.dueDate }
+            } else {
+                allHomework.filter { hw ->
+                    !isDone(hw) && when (activeFilter) {
                         HomeworkFilter.TODAY    -> hw.isDueToday
                         HomeworkFilter.TOMORROW -> hw.isDueTomorrow
-                        HomeworkFilter.WEEK     -> hw.dueDate in today..endOfWeek
-                        HomeworkFilter.ALL      -> true
+                        HomeworkFilter.WEEK     -> hw.dueDate in today..inAWeek
+                        else                    -> true
                     }
-                }
-                .sortedWith(
-                    compareBy(
-                        { it.isCompleted },   // Incomplete first
-                        { it.dueDate }        // Then by due date
-                    )
-                )
+                }.sortedBy { it.dueDate }
+            }
         }
 
-    // Count open (not completed) homework
-    val openCount: Int get() = allHomework.count { !it.isCompleted }
+    val openCount: Int get() = allHomework.count { !isDone(it) }
+    val doneCount: Int get() = allHomework.count { isDone(it) }
 
-    // Group filtered homework by due date for section headers
     val groupedByDate: Map<LocalDate, List<Homework>>
         get() = filteredHomework.groupBy { it.dueDate }
 }
